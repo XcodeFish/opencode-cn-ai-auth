@@ -6,7 +6,7 @@
  * configuration while the access token comes from options or the environment.
  */
 
-import { refreshAccess } from "../src/vendors/raccoon/api.ts"
+import { chatClientHeaders, refreshAccess } from "../src/vendors/raccoon/api.ts"
 import { loginMethods } from "../src/vendors/raccoon/login.ts"
 import { fallbackModels } from "../src/vendors/raccoon/models.ts"
 import {
@@ -34,7 +34,8 @@ export default openCodePlugin({
   },
   optionHeaders: (options) => {
     const office = options[RACCOON_OFFICE_IDENTITY_OPTION]
-    return typeof office === "string" && office.trim().length > 0 ? { "X-Org-Code": office.trim() } : {}
+    const org = typeof office === "string" && office.trim().length > 0 ? { "X-Org-Code": office.trim() } : {}
+    return { ...chatClientHeaders(), ...org }
   },
   variantBody: (effort) => ({
     extra_body: { thinking: { type: effort === "none" ? "disabled" : "enabled" } },

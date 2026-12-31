@@ -15,6 +15,7 @@
  * field, not just the session.
  */
 
+import { createHash } from "node:crypto"
 import { SignInExpiredError } from "../../core/errors.ts"
 import { str } from "../../core/json.ts"
 import { storedField, storedSession } from "../../core/stored.ts"
@@ -42,6 +43,18 @@ export function officeOf(auth: StoredAuth | undefined): string | undefined {
 /** The refresh token, when this account has one. */
 export function refreshOf(auth: StoredAuth | undefined): string | undefined {
   return str(auth?.refresh)
+}
+
+/**
+ * 账号的稳定标识：chat 节流、Session-ID 缓存与风控冷却都按它分桶。
+ * 优先用服务端给出的 accountId / userId / phone，都没有时退化为 access 的摘要。
+ */
+export function accountKeyOf(auth: StoredAuth | undefined, access: string): string {
+  const id = storedField(auth, "accountId") ?? storedField(auth, "userId")
+  if (id !== undefined && id.length > 0) return id
+  const phone = storedField(auth, "phone")
+  if (phone !== undefined && phone.length > 0) return phone
+  return createHash("sha256").update(access).digest("hex").slice(0, 16)
 }
 
 /**

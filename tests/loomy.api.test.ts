@@ -12,6 +12,7 @@ import {
   bindSendMsg,
   bindSkip,
   bindWechat,
+  chatHeaders,
   claimDailyQuota,
   claimOnboardingTasks,
   extractUuid,
@@ -277,6 +278,21 @@ describe("fetchCatalog", () => {
   })
 })
 
+describe("chatHeaders", () => {
+  test("带 charset=utf-8 与 Loomy 2.0 客户端身份头，每轮 traceparent / TurnId 唯一", () => {
+    const a = chatHeaders(ACCESS)
+    const b = chatHeaders(ACCESS)
+    expect(a["Content-Type"]).toBe("application/json; charset=utf-8")
+    expect(a.Authorization).toBe(`Bearer ${ACCESS}`)
+    expect(a.token).toBe(ACCESS)
+    expect(a["X-Loomy-Client"]).toBe("loomy-desktop/2.0.0")
+    expect(a["X-Loomy-Kernel"]).toBe("pi/1.4.0")
+    expect(a.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+    expect(b.traceparent).not.toBe(a.traceparent)
+    expect(a.TurnId).not.toBe(b.TurnId)
+  })
+})
+
 describe("claimDailyQuota", () => {
   test("读出 alreadyProcessed 与 dailyQuota，POST 空对象体", async () => {
     const fetcher = cannedFetch([
@@ -315,7 +331,7 @@ describe("claimDailyQuota", () => {
     expect(headersOf(call)).toStrictEqual({
       Accept: "application/json",
       token: ACCESS,
-      "Content-Type": "application/json",
+      "Content-Type": "application/json; charset=utf-8",
     })
   })
 })

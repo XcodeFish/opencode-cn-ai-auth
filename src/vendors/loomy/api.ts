@@ -316,12 +316,20 @@ export function rewriteAuthFailure(fetcher: Fetcher): Fetcher {
 }
 
 /** What `/chat/completions` wants. Both headers: the client sends both. */
+function loomyHex(n: number): string {
+  return crypto.randomUUID().replaceAll("-", "").padEnd(n, "0").slice(0, n)
+}
+
 export function chatHeaders(access: string): Record<string, string> {
   return {
     Accept: "text/event-stream",
-    "Content-Type": "application/json",
+    "Content-Type": "application/json; charset=utf-8",
     Authorization: `Bearer ${access}`,
     token: access,
+    "X-Loomy-Client": "loomy-desktop/2.0.0",
+    "X-Loomy-Kernel": "pi/1.4.0",
+    traceparent: `00-${loomyHex(32)}-${loomyHex(16)}-01`,
+    TurnId: crypto.randomUUID(),
   }
 }
 
@@ -346,7 +354,7 @@ export async function productRead<T = Record<string, unknown>>(
       headers:
         init.body === undefined
           ? businessHeaders(access)
-          : { ...businessHeaders(access), "Content-Type": "application/json" },
+          : { ...businessHeaders(access), "Content-Type": "application/json; charset=utf-8" },
       ...(init.body === undefined ? {} : { body: init.body }),
       timeoutMs: LOOMY_REQUEST_TIMEOUT_MS,
     })

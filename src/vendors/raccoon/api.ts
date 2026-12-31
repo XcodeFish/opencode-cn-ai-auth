@@ -17,6 +17,10 @@ import { asObject, num, str } from "../../core/json.ts"
 import { randomHex } from "../../core/util.ts"
 import {
   RACCOON_API_BASE,
+  RACCOON_CHAT_USER_AGENT,
+  RACCOON_CLIENT_CHANNEL,
+  RACCOON_CLIENT_NAME,
+  RACCOON_CLIENT_OS_VERSION,
   RACCOON_CLIENT_PLATFORM,
   RACCOON_CLIENT_VERSION,
   RACCOON_ID,
@@ -24,6 +28,8 @@ import {
   RACCOON_PATHS,
   RACCOON_QR_APP_NAME,
   RACCOON_REQUEST_TIMEOUT_MS,
+  RACCOON_SDK_PYTHON_VERSION,
+  RACCOON_SDK_VERSION,
   RACCOON_SIGNED_OUT_CODES,
 } from "./product.ts"
 
@@ -83,17 +89,50 @@ export function businessHeaders(access: string, orgCode: string | undefined): Re
 }
 
 /**
- * What `/chat/completions` carries. The platform header is the desktop
- * client's own, and the service is known to require it on the desktop
- * endpoints; chat is asked with the same set rather than a subset.
+ * What `/chat/completions` carries.
+ *
+ * The desktop app talks to chat through the AsyncOpenAI Python SDK, so a
+ * request that passes for the desktop client carries both halves: the
+ * `x-client-*` desktop headers and the SDK's `X-Stainless-*` runtime
+ * fingerprint (UA included). A request with only the desktop half is what
+ * the 200109 "客户端异常调用" rule picks out, so the full set goes out here.
+ * `X-RACCOON-Session-ID` / `X-RACCOON-Turn-ID` are per request and are
+ * filled in by `raccoonChatFetch` in `fingerprint.ts` (one Session-ID per
+ * conversation, one fresh Turn-ID per request).
  */
-export function chatHeaders(access: string, orgCode: string | undefined): Record<string, string> {
+/** The client/SDK half of the chat headers, without the credentials. */
+export function chatClientHeaders(): Record<string, string> {
   return {
-    ...businessHeaders(access, orgCode),
-    Accept: "text/event-stream",
+    "User-Agent": RACCOON_CHAT_USER_AGENT,
+    "X-Client-Name": RACCOON_CLIENT_NAME,
     "X-Client-Platform": RACCOON_CLIENT_PLATFORM,
     "X-Client-Version": RACCOON_CLIENT_VERSION,
+    "X-Client-Channel": RACCOON_CLIENT_CHANNEL,
+    "X-Client-OS-Version": RACCOON_CLIENT_OS_VERSION,
+    "X-Stainless-Lang": "python",
+    "X-Stainless-Package-Version": RACCOON_SDK_VERSION,
+    "X-Stainless-OS": "Windows",
+    "X-Stainless-Arch": "x64",
+    "X-Stainless-Runtime": "CPython",
+    "X-Stainless-Runtime-Version": RACCOON_SDK_PYTHON_VERSION,
+    "X-Stainless-Async": "async:asyncio",
+    "X-Stainless-Retry-Count": "0",
+    "X-Stainless-Read-Timeout": "600.0",
   }
+}
+
+export function chatHeaders(
+  access: string,
+  orgCode: string | undefined,
+  stamp: { sessionId?: string; turnId?: string } = {},
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    ...businessHeaders(access, orgCode),
+    ...chatClientHeaders(),
+  }
+  if (stamp.sessionId !== undefined) headers["X-RACCOON-Session-ID"] = stamp.sessionId
+  if (stamp.turnId !== undefined) headers["X-RACCOON-Turn-ID"] = stamp.turnId
+  return headers
 }
 
 export type RaccoonRead<T> =
