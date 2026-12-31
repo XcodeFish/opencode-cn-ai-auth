@@ -44,6 +44,12 @@ export const LOOMY_API_BASE = "https://loomyad.xunfei.cn/api/v1"
 /** xfyun's account base: SMS sign-in and WeChat binding (signed requests). */
 export const LOOMY_ACCOUNT_BASE = "https://account.xfinfr.com"
 
+/** Loomy's web workspace base: the real daily check-in lives here. */
+export const LOOMY_WEB_BASE = "https://loomy.xunfei.cn"
+
+/** The cookie name the web workspace authenticates with. */
+export const LOOMY_WEB_SESSION_COOKIE = "loomy_web_session"
+
 /** The product's success code. */
 export const LOOMY_OK_CODE = "000000"
 
@@ -231,79 +237,59 @@ export function supportsImageOf(modelId: string, declared: boolean): boolean {
 /**
  * The catalog for a moment when `/models` cannot be read.
  *
- * Read from the live service on 2026-09-26 by JetHub (`loomy-product.ts`),
- * same order as the service returned: the order matters when a user compares
- * this list with the vendor's own.
- *
- * The rates in the names come from the same reading: the service states a
- * model's credit rate only inside its display name, in three different
- * bracket styles, and `models.ts` parses it back into `rate`.
- * ⚠️ `spark-x` 的 context 是覆盖后的真实值（远端虚报 1M，见覆盖表说明）。
+ * Updated on 2026-12-31 against the live service's in-service chat models
+ * (`type === "chat"`): `spark-x2.6`, `deepseek-v4.1-flash-1214`, `Hy4-Flash`,
+ * `GLM-5.3-Flash`, `qwen3.8-flash`, `auto` — retired IDs (MiniMax-M3, Kimi-k2.6,
+ * spark-x, mimo-v2.5, etc.) are no longer offered here.
  */
 export const LOOMY_FALLBACK_MODELS: readonly ModelSpec[] = [
   {
-    id: "deepseek-v4-flash-0731",
-    name: "DeepSeek V4 Flash 0731",
-    rate: 3,
+    id: "spark-x2.6",
+    name: "Spark X2.6",
     context: 1_048_576,
-    reasoning: true,
-    efforts: [...LOOMY_EFFORTS],
+    images: false,
+    reasoning: false,
+    efforts: [],
   },
   {
-    id: "MiniMax-M3",
-    name: "MiniMax M3",
-    rate: 4,
-    context: 1_048_576,
-    reasoning: true,
-    efforts: [...LOOMY_EFFORTS],
-  },
-  {
-    id: "Kimi-k2.6",
-    name: "Kimi k2.6",
-    rate: 6.5,
-    context: 262_144,
-    reasoning: true,
-    efforts: [...LOOMY_EFFORTS],
-  },
-  {
-    id: "qwen-3.8-max",
-    name: "Qwen 3.8 Max",
-    rate: 12,
+    id: "deepseek-v4.1-flash-1214",
+    name: "DeepSeek V4.1 Flash 1214",
     context: 1_000_000,
+    images: true,
+    reasoning: true,
+    efforts: [...LOOMY_EFFORTS],
+  },
+  {
+    id: "Hy4-Flash",
+    name: "Hy4.1 Flash",
+    context: 1_000_000,
+    images: true,
     reasoning: true,
     efforts: [...LOOMY_EFFORTS],
   },
   {
     id: "GLM-5.3-Flash",
     name: "GLM 5.3 Flash",
-    rate: 0.8,
     context: 1_048_576,
+    images: true,
     reasoning: true,
     efforts: [...LOOMY_EFFORTS],
   },
   {
     id: "qwen3.8-flash",
-    name: "qwen 3.8 flash",
-    rate: 0.8,
+    name: "Qwen 3.8 Flash",
     context: 1_000_000,
+    images: true,
     reasoning: true,
     efforts: [...LOOMY_EFFORTS],
   },
   {
-    id: "spark-x",
-    name: "Spark X2.5",
-    rate: 0.1,
-    context: 262_144,
-    reasoning: true,
-    efforts: [...LOOMY_EFFORTS],
-  },
-  {
-    id: "mimo-v2.5",
-    name: "MiMo V2.5",
-    rate: 3.3,
+    id: "auto",
+    name: "自动",
     context: 1_048_576,
-    reasoning: true,
-    efforts: [...LOOMY_EFFORTS],
+    images: true,
+    reasoning: false,
+    efforts: [],
   },
 ]
 

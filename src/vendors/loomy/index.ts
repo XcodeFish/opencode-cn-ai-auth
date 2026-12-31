@@ -9,19 +9,22 @@
  */
 
 import { catalogModels } from "../../core/catalog.ts"
-import { SignInExpiredError } from "../../core/errors.ts"
 import { gatedFetch } from "../../core/gate.ts"
 import { vendorLogger } from "../../core/log.ts"
 import { markFallback, toConfigModels, toModelRecord } from "../../core/models.ts"
 import { defineVendor, modelContextOf, type VendorContext } from "../../core/plugin.ts"
-import type { ModelRecord, UsageReport } from "../../core/types.ts"
+import type { ModelRecord, StoredAuth, UsageReport } from "../../core/types.ts"
 import {
   chatHeaders,
-  claimDailyQuota,
+  checkinDailyOnWeb,
   claimOnboardingTasks,
   fetchCatalog,
   fetchPoints,
+  LOOMY_WEB_SESSION_METHOD_LABEL,
   rewriteAuthFailure,
+  rewriteOversizeFailure,
+  webSessionOf,
+  withChatIdentityHeaders,
 } from "./api.ts"
 import { lockedRefusal, rememberDailyBalance } from "./balance.ts"
 import { loginMethods } from "./login.ts"
@@ -29,7 +32,7 @@ import { fallbackModels, modelsFrom } from "./models.ts"
 import { LOOMY_API_BASE, LOOMY_ICON, LOOMY_ID, LOOMY_NAME, LOOMY_SIGNED_OUT_CODE } from "./product.ts"
 import { accountLabel, rememberedQuota, rememberQuota, requireSession, sessionOf } from "./session.ts"
 import { claimTasksEnabled, forgetTaskReading, taskStateFor, tasksWindow } from "./tasks.ts"
-import { checkinResult, quotaForNow, usageReport } from "./usage.ts"
+import { quotaForNow, usageReport } from "./usage.ts"
 
 /** Where this vendor's models are reached; see `core/plugin.ts`. */
 const contextOf = (context: VendorContext) => modelContextOf(context, LOOMY_API_BASE)
@@ -59,14 +62,28 @@ export const LoomyAuthPlugin = defineVendor(({ client, options }) => {
     async loader(context) {
       const auth = await context.getAuth()
       const access = requireSession(auth, "加载请求头")
+      const loaderHeaders = {
+        ...chatHeaders(access, auth),
+      }
+      const chatFetch = rewriteAuthFailure(
+        rewriteOversizeFailure(
+          (async (input, init) => {
+            const merged = new Headers(init?.headers)
+            for (const [key, value] of Object.entries(loaderHeaders)) {
+              if (!merged.has(key)) merged.set(key, value)
+            }
+            const headers = withChatIdentityHeaders(access, merged, auth)
+            return fetch(input, { ...init, headers })
+          }) as typeof fetch,
+        ),
+      )
       return {
         baseURL: LOOMY_API_BASE,
         apiKey: access,
-        headers: chatHeaders(access),
-        // 两层各司其职：门禁（锁定永久积分）先拦；200+100002 的认证失败重建为
-        // 401 交给宿主标记账号（`rewriteAuthFailure`）——否则聊天链路的登录态
-        // 失效只会表现为一条「响应不是 OpenAI 应答」的形状错误。
-        fetch: gatedFetch(rewriteAuthFailure(fetch), () => lockedRefusal(auth, options)),
+        headers: loaderHeaders,
+        // 门禁（锁定永久积分）在最外层；内层逐请求补 X-Loomy-Device-ID / chatid /
+        // msgid，200+100002 重建为 401，超大请求重建为 413 供路由组切换成员。
+        fetch: gatedFetch(chatFetch, () => lockedRefusal(auth, options)),
       }
     },
 
@@ -138,31 +155,38 @@ export const LoomyAuthPlugin = defineVendor(({ client, options }) => {
     async checkin(context) {
       const auth = await context.getAuth()
       const access = requireSession(auth, "签到")
-      const grant = await claimDailyQuota(fetch, access)
-      if (!grant.ok) {
-        if (grant.code === LOOMY_SIGNED_OUT_CODE) {
-          throw new SignInExpiredError(LOOMY_ID, `签到被拒绝：${grant.message}`)
-        }
-        return { outcome: "failed", message: grant.message }
-      }
-      await rememberQuota(client, context.provider.id, auth, grant.data.dailyQuota, grant.data.dailyCycleDate)
-      // A check-in is the other way the day's balance becomes known, and the
-      // gate must see it at once rather than wait for the next usage read.
-      rememberDailyBalance(auth, grant.data.daily)
-      // The day's quota is what the host stores; the task claim is best
-      // effort on top of it, and a refusal there must not undo the check-in.
+      const webSession = webSessionOf(storedWebSession(auth))
+
+      // 新手任务补领与每日签到解耦：没有网页 Cookie 时也要照常补领。
+      let tasksMessage = ""
       const tasks = await claimOnboardingTasks(fetch, access)
       if (!tasks.ok) {
         if (tasks.code === LOOMY_SIGNED_OUT_CODE) {
-          throw new SignInExpiredError(LOOMY_ID, `新手任务被拒绝：${tasks.message}`)
+          await log.warn(`新手任务被拒绝（不影响网页签到判定）：${tasks.message}`)
+        } else {
+          await log.warn(`新手任务领取失败：${tasks.message}`)
         }
-        await log.warn(`新手任务领取失败：${tasks.message}`)
+      } else {
+        forgetTaskReading(auth)
+        const claimed = tasks.data.claimed.length
+        if (claimed > 0 || tasks.data.error !== undefined) {
+          tasksMessage = `；新手任务补领 ${claimed} 项 +${tasks.data.earned}，累计 ${tasks.data.earned}/${tasks.data.total}（${tasks.data.done}/8 项）${tasks.data.error ? `（因「${tasks.data.error.message}」中断）` : ""}`
+        }
       }
-      // The card's reading predates this claim; drop it so the next `usage`
-      // reads the service again instead of showing "N/8 可领" for the rest of
-      // the TTL right after the tasks were claimed (`tasks.ts`).
-      forgetTaskReading(auth)
-      return checkinResult(grant.data, tasks.ok ? tasks.data : undefined)
+
+      if (!webSession) {
+        return {
+          outcome: "failed",
+          message: `未签到：Loomy 每日签到需网页会话 loomy_web_session（请在 loomy.xunfei.cn 网页登录后复制 Cookie，在账号「重新登录」里选「${LOOMY_WEB_SESSION_METHOD_LABEL}」填入；客户端 session 不能代替它）${tasksMessage}`,
+        }
+      }
+      const result = await checkinDailyOnWeb(fetch, webSession)
+      return { ...result, ...(result.message !== undefined ? { message: `${result.message}${tasksMessage}` } : {}) }
     },
   }
 })
+
+/** Stored web cookie, checked at the top level or in metadata (API-shaped auth). */
+function storedWebSession(auth: StoredAuth | undefined): unknown {
+  return auth?.webSession ?? (auth?.metadata as Record<string, unknown> | undefined)?.webSession
+}

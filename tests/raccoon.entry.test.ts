@@ -138,8 +138,8 @@ describe("插件入口", () => {
     // astudio: 一个 oauth 方式（微信 SSO 扫码）+ env + key。
     expect(integrationUpdates.filter((update) => update.integrationID === "astudio")).toHaveLength(3)
     expect(hooks).toHaveLength(3)
-    // loomy: 两个 oauth 方式（微信 + 短信）+ env + key。
-    expect(integrationUpdates.filter((update) => update.integrationID === "loomy")).toHaveLength(4)
+    // loomy: 三个 oauth 方式（微信 + 短信 + 只更新网页会话）+ env + key。
+    expect(integrationUpdates.filter((update) => update.integrationID === "loomy")).toHaveLength(5)
     expect(integrationUpdates.filter((update) => update.integrationID === "raccoon")).toHaveLength(3)
     const loomyOAuth = integrationUpdates.find(
       (update) => update.integrationID === "loomy" && update.method.type === "oauth",

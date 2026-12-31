@@ -92,8 +92,23 @@ export const RACCOON_REFRESH_LEAD_MS = 300_000
  */
 export const RACCOON_CLIENT_PLATFORM = "desktop-windows"
 
-/** The client version the same headers carry. */
-export const RACCOON_CLIENT_VERSION = "v1.0.35"
+/** The client version the same headers carry (desktop v1.3.2, see niyou #171). */
+export const RACCOON_CLIENT_VERSION = "v1.3.2"
+
+/** The client name / channel / OS build the desktop app reports. */
+export const RACCOON_CLIENT_NAME = "@raccoon/office-desktop"
+export const RACCOON_CLIENT_CHANNEL = "official"
+export const RACCOON_CLIENT_OS_VERSION = "10.0.26100"
+
+/**
+ * The OpenAI SDK fingerprint chat requests carry. The desktop app talks to
+ * `/chat/completions` through the AsyncOpenAI Python SDK, so the service
+ * expects the SDK runtime headers beside the desktop ones; a request with
+ * only the desktop half is what the 200109 "客户端异常调用" rule flags.
+ */
+export const RACCOON_SDK_VERSION = "2.8.0"
+export const RACCOON_SDK_PYTHON_VERSION = "3.12.13"
+export const RACCOON_CHAT_USER_AGENT = `AsyncOpenAI/Python ${RACCOON_SDK_VERSION}`
 
 /** The app name the WeChat landing page is opened with. */
 export const RACCOON_QR_APP_NAME = "商汤小浣熊官网"

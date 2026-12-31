@@ -68,7 +68,7 @@ describe("loginMethods", () => {
   test("什么都不配时两条路都在：短信登录用的是随包客户端常量", () => {
     withEnv({}, () => {
       const methods = loginMethods({ client: fakeClient(), options: {}, fetcher: cannedFetch([]) })
-      expect(methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录"])
+      expect(methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录", "只更新网页会话（签到用，不影响登录）"])
       expect(at(methods, 0).type).toBe("oauth")
       expect(at(methods, 0).prompts).toBeUndefined()
     })
@@ -81,7 +81,7 @@ describe("loginMethods", () => {
         options: { accessKeyId: "ak-test" },
         fetcher: cannedFetch([]),
       })
-      expect(methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录"])
+      expect(methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录", "只更新网页会话（签到用，不影响登录）"])
       expect(accountKeys({ accessKeyId: "ak-test" })).toStrictEqual(LOOMY_CLIENT_ACCESS_KEYS)
     })
   })
@@ -89,7 +89,7 @@ describe("loginMethods", () => {
   test("options 里给全 AccessKey 时用户的键覆盖随包常量", () => {
     withEnv({}, () => {
       const methods = loginMethods({ client: fakeClient(), options: KEYS, fetcher: cannedFetch([]) })
-      expect(methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录"])
+      expect(methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录", "只更新网页会话（签到用，不影响登录）"])
       expect(at(methods, 1).type).toBe("oauth")
       expect(oauthMethod(methods, 1).prompts).toBeUndefined()
       expect(accountKeys(KEYS)).toStrictEqual(KEYS)
@@ -104,7 +104,7 @@ describe("loginMethods", () => {
       },
       () => {
         const methods = loginMethods({ client: fakeClient(), options: {}, fetcher: cannedFetch([]) })
-        expect(methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录"])
+        expect(methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录", "只更新网页会话（签到用，不影响登录）"])
         expect(accountKeys({})).toStrictEqual({ accessKeyId: "env-ak", accessKeySecret: "env-sk" })
       },
     )
