@@ -1,3 +1,15 @@
+import { createHash } from "node:crypto"
+
+function traeV5Account(credential: any) {
+  const id = String(credential.deviceId ?? "")
+  const mid = String(credential.machineId ?? "")
+  const machineId = /^[0-9a-f]{64}$/i.test(mid)
+    ? mid
+    : createHash("sha256").update(`trae-cn-machine\0${mid}\0${credential.uid ?? ""}`).digest("hex")
+  if (/^\d{15}$/.test(id)) return { token: credential.accessToken, uid: credential.uid, machineId, deviceId: id }
+  const n = BigInt("0x" + createHash("sha256").update(`trae-cn-device\0${id}\0${credential.uid ?? ""}`).digest("hex").slice(0, 30))
+  return { token: credential.accessToken, uid: credential.uid, machineId, deviceId: String(100000000000000n + (n % 900000000000000n)) }
+}
 /**
  * The two rewrites that make Trae speak OpenAI.
  *
@@ -20,6 +32,7 @@
  * from; the counter-intuitive ones carry a comment at the point they matter.
  */
 
+import { v5Events, v5Request } from "./v5bridge.mjs"
 import { asArray, isObject, num, str } from "../../core/json.ts"
 import {
   OPENAI_DONE,
@@ -31,6 +44,7 @@ import {
 } from "./api.ts"
 import {
   TRAE_AGENT_BASE,
+  TRAE_APP_ID,
   TRAE_CLIENT,
   TRAE_FALLBACK_CHANNEL,
   TRAE_FALLBACK_MODEL,
@@ -590,6 +604,50 @@ export function chatFetch(deps: ChatFetchDeps): typeof fetch {
     // single request, adding a round trip to every message.
     if (model.length > 0 && !deps.catalogHas(model) && !deps.catalogLoaded()) {
       await deps.ensureCatalog(credential).catch(() => undefined)
+    }
+
+    // Trae 2.0: /api/agent/v3/llm_utils_chat is retired. v5Request seals the
+    // payload for /api/agent/v5/generate and returns null for models it does
+    // not serve, in which case the old path below still runs.
+    const v5Site = { appId: TRAE_APP_ID, brand: "All Series", hosts: { billing: TRAE_AGENT_BASE } }
+    let v5: ReturnType<typeof v5Request> = null
+    try {
+      v5 = v5Request(
+        body,
+        traeV5Account(credential),
+        v5Site,
+        model,
+        { maxTokens: TRAE_MAX_COMPLETION_TOKENS },
+      )
+    } catch {
+      v5 = null
+    }
+    if (v5 !== null) {
+      try {
+        const signal = init?.signal ?? request?.signal ?? undefined
+        const upstream = await deps.fetcher(v5.url, { method: "POST", headers: v5.headers as Record<string, string>, body: v5.body, signal })
+        if (upstream.ok && upstream.body !== null) {
+          const encoder = new TextEncoder()
+          const events = v5Events(upstream.body, { site: v5Site, v5, req: body, tools: v5.tools, signal })
+          const stream = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              try {
+                for await (const event of events as AsyncIterable<{ event: string; data: unknown }>) {
+                  controller.enqueue(encoder.encode(`event: ${event.event}\ndata: ${JSON.stringify(event.data)}\n\n`))
+                }
+              } finally {
+                controller.close()
+              }
+            },
+          })
+          return bridgeResponse(new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } }), {
+            model,
+            streamed: body.stream !== false,
+          })
+        }
+      } catch {
+        // fall through to the legacy path below
+      }
     }
     const headers = new Headers(request?.headers ?? init?.headers)
     // The host writes its own bearer auth; this vendor's is a different scheme

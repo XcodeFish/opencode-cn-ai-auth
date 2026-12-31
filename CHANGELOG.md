@@ -1,6 +1,41 @@
+## [0.9.12] - 2026-12-31
+
+### Loomy（0.9.12 实测更新）
+
+- **桌面端身份头补齐**：聊天请求带 `charset=utf-8`、`X-Loomy-Device-ID`（按账号派生稳定 UUID）、`chatid`（按会话头稳定）与每请求新生成的 `msgid`，避免裸 Python 客户端特征被风控识别。
+- **超大请求 413 重写**：上游把超大 body 报成 HTTP 400「请求有误，请重试；若多次出现请更新应用版本」时改写为 HTTP 413 与结构化错误码，客户端可正确识别。
+- **模型列表对齐官方在架 6 个模型**：更新 `LOOMY_FALLBACK_MODELS`（`spark-x2.6`、`deepseek-v4.1-flash-1214`、`Hy4-Flash`、`GLM-5.3-Flash`、`qwen3.8-flash`、`auto`），移除会被上游静默替换的旧模型。
+- **每日签到修正为真实网页签到**：改调网页端 `daily-check-in`（需 `loomy_web_session` Cookie 并按北京时间校验 `businessDate` 与 `status`），不再把初始化额度接口当作签到；新增「只更新网页会话（签到用，不影响登录）」登录方式合并保存 Cookie，无 Cookie 时如实返回未签到，并保留新手任务自动补领。
+
 # Changelog
 
+## [0.9.11] - 2026-12-27
+
+### Fixed
+- **Loomy**：聊天请求 Content-Type 补 `charset=utf-8`，避免中文响应按 GBK 解码乱码（官方 0.1.25 同款修复）。
+- **Trae CN**：v3 `llm_utils_chat` 已下线，新增 `src/vendors/trae/v5bridge.mjs` / `v5template.json` / `agentv3.mjs`，`wire.ts` 优先走 `/api/agent/v5/generate`；旧 16/32 位设备号自动派生 15 位设备号（与官方 `ugDevice` 同规则），V5 失败自动回退 v3。
+
 本文件按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的风格记录。
+
+## [0.9.10] - 2026-12-26
+
+### Fixed
+
+- **Raccoon 聊天请求补齐桌面端全量指纹（200109「客户端异常调用」排查）**。
+  `chatHeaders` 原来只带 `X-Client-Platform` / `X-Client-Version`（v1.0.35）与
+  `Accept: text/event-stream`，是「半套指纹」：缺 AsyncOpenAI Python SDK 的
+  `User-Agent` 与 `X-Stainless-*` 运行时头，也缺 `X-Client-Name` / `Channel` /
+  `OS-Version`。现在按桌面端 v1.3.2 + AsyncOpenAI/Python 2.8.0 (CPython 3.12.13,
+  asyncio, Windows/x64) 的形状发全量头，`Accept` 改回 SDK 默认的 `application/json`。
+  同一份指纹也接进了 opencode 直连入口（`opencode/raccoon.ts` 的 `optionHeaders`）。
+- **每轮 Session / Turn 成组出现**：新增 `src/vendors/raccoon/fingerprint.ts`。
+  `X-RACCOON-Session-ID` 按账号 + 会话首条用户消息稳定派生（`sess-0-<8hex>`，
+  2 小时 TTL，512 条上限）；`X-RACCOON-Turn-ID` 每请求新 UUID；固定
+  `X-RACCOON-Call-Kind: main`。两者在 loader 返回的 fetch 包装里逐请求写入。
+- **账号级节流与风控冷却**：同一账号两次 chat 之间至少 2s、滚动 60 分钟上限 48 次
+  （上游实测约 50 次触发 200109）；收到 200109/200108 信封后按 3h → 4h → 12h
+  阶梯冷却该账号，200113 限流转成 429 并提示稍后重试。冷却/超限时直接抛带中文
+  说明的 `VendorError`，不再把信封原样丢给宿主。
 
 ## [0.9.9] - 2026-10-22
 

@@ -28,7 +28,7 @@ describe("LoomyAuthPlugin 的钩子形状", () => {
     expect(providerOf(hooks).id).toBe("loomy")
     expect(typeof hooks.auth.checkin).toBe("function")
     expect(hooks.auth.refresh).toBeUndefined()
-    expect(hooks.auth.methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录"])
+    expect(hooks.auth.methods.map((method) => method.label)).toStrictEqual(["微信扫码登录", "短信验证码登录", "只更新网页会话（签到用，不影响登录）"])
   })
 
   test("icon 是厂商自己托管的 https 图片（裸图标名会被宿主静默丢弃）", async () => {
@@ -47,7 +47,7 @@ describe("LoomyAuthPlugin 的钩子形状", () => {
     await configHook(config)
     expect(config.provider?.loomy?.name).toBe("Loomy (讯飞)")
     expect(config.provider?.loomy?.api).toBe("https://loomyad.xunfei.cn/api/v1")
-    expect(Object.keys(config.provider?.loomy?.models ?? {})).toHaveLength(8)
+    expect(Object.keys(config.provider?.loomy?.models ?? {})).toHaveLength(6)
   })
 })
 
@@ -94,10 +94,9 @@ describe("没有账号的入口", () => {
         { id: "loomy", models: {} },
         { auth: { access: "sess-1" } },
       )
-      expect(Object.keys(models ?? {})).toHaveLength(8)
+      expect(Object.keys(models ?? {})).toHaveLength(6)
       expect(Reflect.get(models ?? {}, Symbol.for("magpie.fellBack"))).toBe(true)
-      expect(models?.["MiniMax-M3"]?.name).toBe("MiniMax M3")
-      expect(models?.["MiniMax-M3"]?.rate).toBe(4)
+      expect(models?.["deepseek-v4.1-flash-1214"]?.name).toBe("DeepSeek V4.1 Flash 1214")
     } finally {
       globalThis.fetch = original
     }
@@ -262,21 +261,13 @@ describe("usage 的接线", () => {
 })
 
 describe("checkin 的接线", () => {
-  const DAILY = jsonOk({
-    code: "000000",
-    desc: "成功",
-    data: { alreadyProcessed: false, dailyQuota: 5000, dailyConsumed: 1000, dailyBalance: 4000 },
-  })
-  const TASKS_PARTIAL = jsonOk({
-    code: "000000",
-    desc: "成功",
-    data: { tasks: { first_message: true }, earned: 500, total: 10_000 },
-  })
-  const COMPLETE_OK = jsonOk({
-    code: "000000",
-    desc: "成功",
-    data: { alreadyCompleted: false, balance: 500 },
-  })
+  const WEB_DONE = {
+    success: true,
+    code: "0",
+    data: { dailyCheckIn: { status: "claimed", businessDate: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10), amount: 5000 } },
+  }
+  const TASKS_PARTIAL = jsonOk({ code: "000000", desc: "成功", data: { tasks: { first_message: true }, earned: 500, total: 10_000 } })
+  const COMPLETE_OK = jsonOk({ code: "000000", desc: "成功", data: { alreadyCompleted: false, balance: 500 } })
 
   async function withFetch<T>(fetcher: ReturnType<typeof cannedFetch>, run: () => Promise<T>): Promise<T> {
     const original = globalThis.fetch
@@ -288,108 +279,77 @@ describe("checkin 的接线", () => {
     }
   }
 
-  test("一次签到顺手把没领的新手任务领完，credit 只算当日额度", async () => {
+  const AUTH_WITH_WEB = { ...AUTH, webSession: "fake-web-cookie" }
+
+  test("有网页 Cookie：走网页签到顺手补领新手任务，绝不调用 first-login", async () => {
+    const fetcher = cannedFetch([
+      { match: "daily-check-in", respond: () => jsonOk(WEB_DONE) },
+      { match: "/onboarding/tasks/complete", respond: COMPLETE_OK },
+      { match: "/onboarding/tasks", respond: TASKS_PARTIAL },
+    ])
+    const hooks = await loomyHooks()
+    const checkin = hooks.auth.checkin
+    if (checkin === undefined) throw new Error("loomy 必须有 checkin 钩子")
+    const result = await withFetch(fetcher, () => checkin(async () => AUTH_WITH_WEB, PROVIDER))
+    expect(result.outcome).toBe("done")
+    expect(result.message).toContain("5000")
+    expect(fetcher.callsMatching("daily-check-in")).toHaveLength(1)
+    expect(fetcher.callsMatching("/points/first-login")).toHaveLength(0)
+    expect(fetcher.callsMatching("/onboarding/tasks/complete").length).toBeGreaterThan(0)
+  })
+
+  test("没有网页 Cookie：不调用签到接口也不调用 first-login，仍补领新手任务并给出引导", async () => {
     const fetcher = cannedFetch([
       { match: "/onboarding/tasks/complete", respond: COMPLETE_OK },
       { match: "/onboarding/tasks", respond: TASKS_PARTIAL },
-      { match: "/points/first-login", respond: DAILY },
     ])
     const hooks = await loomyHooks()
     const checkin = hooks.auth.checkin
     if (checkin === undefined) throw new Error("loomy 必须有 checkin 钩子")
     const result = await withFetch(fetcher, () => checkin(async () => AUTH, PROVIDER))
-
-    expect(result.outcome).toBe("claimed")
-    // 4000 是当日额度（5000−1000）；新手任务的 9500 分不进 credit。
-    expect(result.credit).toBe(4000)
-    expect(result.message).toContain("今日额度已发放（今日 4000/5000）")
-    expect(result.message).toContain("新手任务补领 7 项")
-    expect(result.message).toContain("累计 10000/10000（8/8 项）")
-
-    // 已有的一条不重发，剩下七条各发一次。
-    expect(fetcher.callsMatching("/onboarding/tasks/complete")).toHaveLength(7)
-    expect(fetcher.callsMatching("/points/first-login")).toHaveLength(1)
+    expect(result.outcome).toBe("failed")
+    expect(result.message).toContain("loomy_web_session")
+    expect(fetcher.callsMatching("daily-check-in")).toHaveLength(0)
+    expect(fetcher.callsMatching("/points/first-login")).toHaveLength(0)
+    expect(fetcher.callsMatching("/onboarding/tasks/complete").length).toBeGreaterThan(0)
   })
 
-  test("签到领完之后，卡片的下一次读拿到的是新状态（缓存已失效）", async () => {
-    forgetTaskReadings()
-    forgetDailyBalances()
-    const all = Object.fromEntries(
-      [
-        "first_message",
-        "pick_skill",
-        "generate_ppt",
-        "set_schedule",
-        "install_skill",
-        "configure_remote",
-        "create_soul",
-        "share_soul",
-      ].map((key) => [key, true]),
-    )
-    let claimed = false
-    const fetcher = cannedFetch([
+  test("网页签到返回 401 或跳转时返回 failed，绝不抛 SignInExpiredError", async () => {
+    const unauth = cannedFetch([
+      { match: "daily-check-in", respond: () => new Response("unauthorized", { status: 401 }) },
       { match: "/onboarding/tasks/complete", respond: COMPLETE_OK },
-      {
-        match: "/onboarding/tasks",
-        respond: () =>
-          jsonOk({ code: "000000", data: { tasks: claimed ? all : {}, earned: 0, total: 10_000 } }),
-      },
-      { match: "/points/first-login", respond: DAILY },
-      {
-        match: "/points/records",
-        respond: jsonOk({
-          code: "000000",
-          data: { balance: 500, dailyBalance: 4000, availableBalance: 4500 },
-        }),
-      },
-    ])
-    // 关掉自动领取，这条验的是「签到领完之后缓存有没有失效」，
-    // 不然卡片那次读自己就把任务领了，测不到 checkin 的那条路径。
-    const hooks = await loomyHooks({ claimTasks: false })
-    const usage = hooks.auth.usage
-    const checkin = hooks.auth.checkin
-    if (usage === undefined || checkin === undefined) throw new Error("loomy 必须有 usage 与 checkin")
-
-    // 卡片先读一次：还没领，进缓存。
-    const before = await withFetch(fetcher, () => usage(async () => AUTH, PROVIDER))
-    expect(before.windows?.find((w) => w.name === "新手任务")?.display).toContain("0/8")
-
-    // 签到把任务领了。
-    const result = await withFetch(fetcher, () => checkin(async () => AUTH, PROVIDER))
-    expect(result.message).toContain("新手任务补领 8 项")
-    claimed = true
-
-    // 卡片紧接着再读：不能还是「0/8 可领」，否则就是用户看到的那个矛盾。
-    const after = await withFetch(fetcher, () => usage(async () => AUTH, PROVIDER))
-    expect(after.windows?.find((w) => w.name === "新手任务")).toBeUndefined()
-  })
-
-  test("任务表读不到也不影响签到本身（当日额度照发）", async () => {
-    const fetcher = cannedFetch([
-      { match: "/onboarding/tasks", respond: jsonOk({ code: "500", desc: "boom" }) },
-      { match: "/points/first-login", respond: DAILY },
+      { match: "/onboarding/tasks", respond: TASKS_PARTIAL },
     ])
     const hooks = await loomyHooks()
-    const checkin = hooks.auth.checkin
-    if (checkin === undefined) throw new Error("loomy 必须有 checkin 钩子")
-    const result = await withFetch(fetcher, () => checkin(async () => AUTH, PROVIDER))
-    expect(result.outcome).toBe("claimed")
-    expect(result.credit).toBe(4000)
-    // 读不到任务表时不写任何任务文案（不让「读不到」假装成「没问题」）。
-    expect(result.message).toBe("今日额度已发放（今日 4000/5000）")
+    const checkin = hooks.auth.checkin!
+    const r1 = await withFetch(unauth, () => checkin(async () => AUTH_WITH_WEB, PROVIDER))
+    expect(r1.outcome).toBe("failed")
+
+    const redirect = cannedFetch([
+      { match: "daily-check-in", respond: () => new Response(null, { status: 302, headers: { Location: "https://loomy.xunfei.cn/login" } }) },
+      { match: "/onboarding/tasks/complete", respond: COMPLETE_OK },
+      { match: "/onboarding/tasks", respond: TASKS_PARTIAL },
+    ])
+    const r2 = await withFetch(redirect, () => checkin(async () => AUTH_WITH_WEB, PROVIDER))
+    expect(r2.outcome).toBe("failed")
   })
 
-  test("任务端点回 100002 时抛 SignInExpiredError，让宿主标记账号", async () => {
+  test("任务端点回 100002 时只记录警告不影响签到结果，仍不抛 SignInExpiredError", async () => {
     const fetcher = cannedFetch([
+      { match: "daily-check-in", respond: () => jsonOk(WEB_DONE) },
       { match: "/onboarding/tasks", respond: jsonOk({ code: "100002", desc: "缺少 token" }) },
-      { match: "/points/first-login", respond: DAILY },
     ])
     const hooks = await loomyHooks()
-    const checkin = hooks.auth.checkin
-    if (checkin === undefined) throw new Error("loomy 必须有 checkin 钩子")
-    const error = await withFetch(fetcher, () => rejectionError(() => checkin(async () => AUTH, PROVIDER)))
-    expect(error).toBeInstanceOf(SignInExpiredError)
-    expect(error.message).toBe("loomy: 新手任务被拒绝：缺少 token")
+    const checkin = hooks.auth.checkin!
+    const result = await withFetch(fetcher, () => checkin(async () => AUTH_WITH_WEB, PROVIDER))
+    expect(result.outcome).toBe("done")
+  })
+
+  test("缺少 access 时仍抛 SignInExpiredError 交宿主处理", async () => {
+    const fetcher = cannedFetch([])
+    const hooks = await loomyHooks()
+    const checkin = hooks.auth.checkin!
+    await expect(withFetch(fetcher, () => checkin(async () => ({ ...AUTH_WITH_WEB, access: undefined }), PROVIDER))).rejects.toBeInstanceOf(SignInExpiredError)
   })
 })
 

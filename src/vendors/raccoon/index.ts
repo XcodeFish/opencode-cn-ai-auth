@@ -28,6 +28,7 @@ import { defineVendor, modelContextOf, type VendorContext } from "../../core/plu
 import { patchingJsonBody } from "../../core/request.ts"
 import type { ModelRecord, StoredAuth, UsageReport } from "../../core/types.ts"
 import { chatHeaders, fetchBalance, fetchCatalog, refreshAccess } from "./api.ts"
+import { raccoonChatFetch } from "./fingerprint.ts"
 import { loginMethods } from "./login.ts"
 import { fallbackModels, modelsFrom } from "./models.ts"
 import {
@@ -38,7 +39,7 @@ import {
   RACCOON_OFFICE_IDENTITY_OPTION,
   RACCOON_REFRESH_LEAD_MS,
 } from "./product.ts"
-import { accessOf, accountLabel, officeOf, refreshOf, requireAccess } from "./session.ts"
+import { accessOf, accountKeyOf, accountLabel, officeOf, refreshOf, requireAccess } from "./session.ts"
 import { raccoonThinkingPatch } from "./thinking.ts"
 import { usageReport } from "./usage.ts"
 
@@ -66,15 +67,20 @@ export const RaccoonAuthPlugin = defineVendor(({ client, options }) => {
     configModels: toConfigModels(fallbackModels()),
     refreshLead: RACCOON_REFRESH_LEAD_MS,
 
-    /** What a chat request goes out with. */
+    /**
+     * 聊天请求出门前的最后一站：先补 thinking，再按账号节流、给每请求打上
+     * X-RACCOON-Session-ID / X-RACCOON-Turn-ID / Call-Kind，并把 200109 / 200113
+     * 的业务信封换成带冷却提示的 VendorError。
+     */
     async loader(context) {
       const auth = await context.getAuth()
       const access = requireAccess(auth, "加载请求头")
+      const accountKey = accountKeyOf(auth, access)
       return {
         baseURL: RACCOON_CHAT_BASE,
         apiKey: access,
         headers: chatHeaders(access, officeOfContext(auth, options)),
-        fetch: patchingJsonBody(fetch, raccoonThinkingPatch),
+        fetch: raccoonChatFetch(patchingJsonBody(fetch, raccoonThinkingPatch), accountKey),
       }
     },
 

@@ -13,9 +13,11 @@
  * answers and no network (see `tests/loomy-api.test.ts`).
  */
 
+import { createHash, randomUUID } from "node:crypto"
 import { errorMessage, SignInExpiredError, VendorError } from "../../core/errors.ts"
 import { type Fetcher, httpBytes, httpJson } from "../../core/http.ts"
 import { asArray, asObject, num, str } from "../../core/json.ts"
+import type { CheckinResult } from "../../core/types.ts"
 import { randomId } from "../../core/util.ts"
 import {
   LOOMY_ACCOUNT_BASE,
@@ -30,6 +32,8 @@ import {
   LOOMY_SIGNED_OUT_CODE,
   LOOMY_SMS_TTL_SECONDS,
   LOOMY_TASK_POINTS,
+  LOOMY_WEB_BASE,
+  LOOMY_WEB_SESSION_COOKIE,
   LOOMY_WECHAT_APP_ID,
   LOOMY_WECHAT_POLL_TIMEOUT_MS,
   LOOMY_WECHAT_REDIRECT_URI,
@@ -315,13 +319,295 @@ export function rewriteAuthFailure(fetcher: Fetcher): Fetcher {
   return wrapped as Fetcher
 }
 
-/** What `/chat/completions` wants. Both headers: the client sends both. */
-export function chatHeaders(access: string): Record<string, string> {
+/**
+ * Loomy 2.0's client identity on model requests. The device id is derived
+ * per account from its user id (or, when absent, a hash of `access`) and
+ * never read from this machine's `~/.loomy/device-id`.
+ */
+export interface LoomyChatIdentity {
+  userid?: unknown
+  userId?: unknown
+  uid?: unknown
+  accountId?: unknown
+  access?: string
+  [key: string]: unknown
+}
+
+function identityField(identity: LoomyChatIdentity | undefined, keys: readonly string[]): string {
+  if (identity === undefined) return ""
+  for (const key of keys) {
+    const value = str(identity[key])?.trim()
+    if (value !== undefined && value.length > 0) return value
+  }
+  return ""
+}
+
+function accountKeyOf(access: string, identity?: LoomyChatIdentity): string {
+  const named = identityField(identity, ["userid", "userId", "accountId"])
+  return named.length > 0 ? named : `sha256:${createHash("sha256").update(access).digest("hex")}`
+}
+
+/** Deterministic `desktop-xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx` per account. */
+export function deviceIdFor(access: string, identity?: LoomyChatIdentity): string {
+  const h = createHash("sha256").update(`loomy-device:${accountKeyOf(access, identity)}`).digest("hex")
+  const variant = ((Number.parseInt(h.charAt(16), 16) & 0x3) | 0x8).toString(16)
+  return `desktop-${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+
+const CONVERSATION_HEADERS = [
+  "x-magpie-session",
+  "x-magpie-conversation",
+  "x-session-id",
+  "x-session-affinity",
+] as const
+
+/** Accounts whose requests name no conversation share one chatid per process. */
+const loneChats = new Map<string, string>()
+
+function chatUuidOf(named: string, who: string): string {
+  const b = createHash("sha256")
+    .update("loomy chat\0")
+    .update(who)
+    .update("\0")
+    .update(named)
+    .digest()
+    .subarray(0, 16)
+  b[6] = ((b[6] ?? 0) & 0x0f) | 0x40
+  b[8] = ((b[8] ?? 0) & 0x3f) | 0x80
+  const x = b.toString("hex")
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`
+}
+
+export function chatIdsFor(
+  access: string,
+  headers?: Headers | Record<string, string> | undefined,
+  identity?: LoomyChatIdentity,
+): { chatid: string; msgid: string } {
+  const h = headers === undefined ? new Headers() : new Headers(headers)
+  const named = CONVERSATION_HEADERS.map((key) => h.get(key)?.trim()).find(
+    (value): value is string => value !== undefined && value.length > 0,
+  )
+  const who = accountKeyOf(access, identity)
+  let chatid: string
+  if (named !== undefined) {
+    chatid = chatUuidOf(named, who)
+  } else {
+    let existing = loneChats.get(who)
+    if (existing === undefined) {
+      existing = randomUUID()
+      loneChats.set(who, existing)
+    }
+    chatid = existing
+  }
+  return { chatid, msgid: randomUUID() }
+}
+
+function loomyHex(n: number): string {
+  return randomUUID().replaceAll("-", "").slice(0, n)
+}
+
+export function chatHeaders(
+  access: string,
+  identity?: LoomyChatIdentity,
+  incoming?: Headers | Record<string, string>,
+): Record<string, string> {
   return {
     Accept: "text/event-stream",
-    "Content-Type": "application/json",
+    "Content-Type": "application/json; charset=utf-8",
     Authorization: `Bearer ${access}`,
     token: access,
+    "X-Loomy-Client": "loomy-desktop/2.0.0",
+    "X-Loomy-Kernel": "pi/1.4.0",
+    "X-Loomy-Device-ID": deviceIdFor(access, identity),
+    ...chatIdsFor(access, incoming, identity),
+    traceparent: `00-${loomyHex(32)}-${loomyHex(16)}-01`,
+    TurnId: randomUUID(),
+  }
+}
+
+/** Overwrites per-request Loomy fields on top of merged caller headers. */
+export function withChatIdentityHeaders(
+  access: string,
+  headers: Headers,
+  identity?: LoomyChatIdentity,
+): Headers {
+  const extra = chatIdsFor(access, headers, identity)
+  const out = new Headers(headers)
+  out.set("X-Loomy-Device-ID", deviceIdFor(access, identity))
+  out.set("chatid", extra.chatid)
+  out.set("msgid", extra.msgid)
+  out.set("X-Loomy-Client", "loomy-desktop/2.0.0")
+  out.set("X-Loomy-Kernel", "pi/1.4.0")
+  const contentType = out.get("Content-Type")
+  if (contentType === null || contentType.toLowerCase().startsWith("application/json")) {
+    out.set("Content-Type", "application/json; charset=utf-8")
+  }
+  return out
+}
+
+const BODY_CAP = 3 * 1024 * 1024 - 4096
+const CAP_SAID = /请求有误，请重试|若多次出现请更新应用版本/
+
+function bodyBytesOf(init: Parameters<Fetcher>[1]): number {
+  const body = init?.body
+  if (body === undefined || body === null) return 0
+  if (typeof body === "string") return Buffer.byteLength(body)
+  if (body instanceof Uint8Array) return body.byteLength
+  if (body instanceof ArrayBuffer) return body.byteLength
+  return 0
+}
+
+/**
+ * Loomy answers an over-cap request with 400/413/422 and 「请求有误，请重试」.
+ * Rebuilt as HTTP 413 `request_too_large` so magpie learns the byte cap and
+ * switches group members. Only 400/413/422 are touched, so `rewriteAuthFailure`'s
+ * 401s pass straight through.
+ */
+export function rewriteOversizeFailure(fetcher: Fetcher): Fetcher {
+  const wrapped = async (
+    input: Parameters<Fetcher>[0],
+    init?: Parameters<Fetcher>[1],
+  ): Promise<Response> => {
+    const sent = bodyBytesOf(init)
+    const response = await fetcher(input, init)
+    if (response.status !== 400 && response.status !== 413 && response.status !== 422) {
+      return response
+    }
+    if (sent <= BODY_CAP) return response
+    const text = await response.clone().text().catch(() => "")
+    if (!CAP_SAID.test(text)) return response
+    let said = "no reason given"
+    try {
+      const message = asObject(asObject(JSON.parse(text))?.error)?.message
+      const parsed = str(message)?.trim()
+      if (parsed !== undefined && parsed.length > 0) said = parsed
+    } catch {
+      // Non-JSON vendor body: keep the generic note.
+    }
+    return new Response(
+      JSON.stringify({
+        error: {
+          message: `request body is too large: the request is ${(sent / 1048576).toFixed(1)} MB, over the 3 MB Loomy takes in one request (Loomy said: ${said})`,
+          type: "request_too_large",
+          param: null,
+          code: 413,
+        },
+      }),
+      {
+        status: 413,
+        headers: {
+          "content-type": "application/json",
+          "x-loomy-vendor-status": String(response.status),
+          "x-loomy-body-bytes": String(sent),
+        },
+      },
+    )
+  }
+  return wrapped as Fetcher
+}
+
+/** Extracts `loomy_web_session` from a bare value, `k=v` or a Cookie header. */
+export function webSessionOf(raw: unknown): string {
+  const s = str(raw)?.trim() ?? ""
+  if (!s) return ""
+  const named = /(?:^|;\s*)loomy_web_session=([^;]*)/.exec(s)
+  const v = (named ? (named[1] ?? "") : s).trim()
+  if (!v || /[\s;,"\'\\\x00-\x1f\x7f]/.test(v)) return ""
+  return v
+}
+
+export const LOOMY_WEB_SESSION_METHOD_LABEL = "只更新网页会话（签到用，不影响登录）"
+
+/** Vendor's business day (Asia/Shanghai, UTC+8) as YYYY-MM-DD. */
+export function loomyBusinessDate(now: number = Date.now()): string {
+  return new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
+}
+
+function webSaid(payload: unknown, text: string): string {
+  const record = asObject(payload)
+  const err = record?.error
+  const errObj = asObject(err)
+  const parts: string[] = []
+  for (const value of [
+    typeof err === "string" ? err : (str(errObj?.code) ?? num(errObj?.code)),
+    str(errObj?.message),
+    str(record?.code) ?? num(record?.code),
+    str(record?.message),
+    str(record?.msg),
+  ]) {
+    if (value === undefined) continue
+    const textValue = String(value).trim()
+    if (textValue.length > 0) parts.push(textValue)
+  }
+  if (parts.length > 0) return [...new Set(parts)].join(" ")
+  const said = text.replace(/\s+/g, " ").trim()
+  return said.length > 200 ? `${said.slice(0, 200).trimEnd()}…` : said
+}
+
+/**
+ * The real daily check-in: `POST loomy.xunfei.cn/api/workspace/points/daily-check-in`
+ * with the `loomy_web_session` cookie. Web cookie failures return `failed`
+ * and never `SignInExpiredError` — the gateway chat session is separate.
+ */
+export async function checkinDailyOnWeb(
+  fetcher: Fetcher,
+  rawWebSession: unknown,
+  now: number = Date.now(),
+): Promise<CheckinResult> {
+  const cookie = webSessionOf(rawWebSession)
+  if (!cookie) {
+    return { outcome: "failed", message: "未签到：Loomy 网页会话 loomy_web_session 为空或格式无效" }
+  }
+  const date = loomyBusinessDate(now)
+  let response: Response
+  try {
+    response = await fetcher(`${LOOMY_WEB_BASE}/api/workspace/points/daily-check-in`, {
+      method: "POST",
+      headers: {
+        Cookie: LOOMY_WEB_SESSION_COOKIE + "=" + cookie,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ businessDate: date }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(LOOMY_REQUEST_TIMEOUT_MS),
+    })
+  } catch (error) {
+    return { outcome: "failed", message: `每日签到请求失败：${errorMessage(error)}` }
+  }
+  const text = await response.text().catch(() => "")
+  let payload: unknown
+  try {
+    payload = JSON.parse(text)
+  } catch {
+    payload = undefined
+  }
+  const said = webSaid(payload, text)
+  if (response.status === 401 || (response.status >= 300 && response.status < 400)) {
+    return {
+      outcome: "failed",
+      message: `未签到：Loomy 网页签到返回 HTTP ${response.status}，网页会话 loomy_web_session 多半已失效，请在网页重新登录后通过「${LOOMY_WEB_SESSION_METHOD_LABEL}」更新${said ? `（${said}）` : ""}`,
+    }
+  }
+  if (!response.ok) {
+    return {
+      outcome: "failed",
+      message: `未签到：Loomy 网页签到返回 HTTP ${response.status}${said ? `：${said}` : ""}`,
+    }
+  }
+  const day = asObject(asObject(asObject(payload)?.data)?.dailyCheckIn)
+  const status = str(day?.status)
+  const businessDate = str(day?.businessDate)
+  if (asObject(payload)?.success !== true || status !== "claimed" || businessDate !== date) {
+    const snippet = text.replace(/\s+/g, " ").trim().slice(0, 200)
+    return {
+      outcome: "failed",
+      message: `未确认今日（${date}）签到：Loomy 回答 ${snippet || "空"}`,
+    }
+  }
+  const amount = num(day?.amount)
+  return {
+    outcome: "done",
+    message: `今日（${date}）签到已确认${amount !== undefined ? `：每日赠送 ${amount} 积分` : ""}`,
   }
 }
 
@@ -346,7 +632,7 @@ export async function productRead<T = Record<string, unknown>>(
       headers:
         init.body === undefined
           ? businessHeaders(access)
-          : { ...businessHeaders(access), "Content-Type": "application/json" },
+          : { ...businessHeaders(access), "Content-Type": "application/json; charset=utf-8" },
       ...(init.body === undefined ? {} : { body: init.body }),
       timeoutMs: LOOMY_REQUEST_TIMEOUT_MS,
     })

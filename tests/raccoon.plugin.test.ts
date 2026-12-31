@@ -122,13 +122,26 @@ describe("loader", () => {
       expect(result.baseURL).toBe("https://xiaohuanxiong.com/api/web/llm/v2")
       expect(result.apiKey).toBe("acc-1")
       expect(result.headers).toStrictEqual({
-        Accept: "text/event-stream",
+        Accept: "application/json",
         "Content-Type": "application/json",
         Authorization: "Bearer acc-1",
+        "User-Agent": "AsyncOpenAI/Python 2.8.0",
         "X-Org-Code": "org-9",
         "X-Raccoon-Language": "zh",
+        "X-Client-Name": "@raccoon/office-desktop",
         "X-Client-Platform": "desktop-windows",
-        "X-Client-Version": "v1.0.35",
+        "X-Client-Version": "v1.3.2",
+        "X-Client-Channel": "official",
+        "X-Client-OS-Version": "10.0.26100",
+        "X-Stainless-Lang": "python",
+        "X-Stainless-Package-Version": "2.8.0",
+        "X-Stainless-OS": "Windows",
+        "X-Stainless-Arch": "x64",
+        "X-Stainless-Runtime": "CPython",
+        "X-Stainless-Runtime-Version": "3.12.13",
+        "X-Stainless-Async": "async:asyncio",
+        "X-Stainless-Retry-Count": "0",
+        "X-Stainless-Read-Timeout": "600.0",
       })
       if (result.fetch === undefined) throw new Error("loader 没有返回 fetch")
       const wrapped = result.fetch
@@ -145,10 +158,15 @@ describe("loader", () => {
       })
       expect("reasoning_effort" in rewritten).toBe(false)
 
-      // 没提 effort 的请求原样转发，连 init 都是同一个对象
+      // 没提 effort 的请求体原样转发；头被补上每请求的 Session / Turn 戳
       const untouched = { method: "POST", body: JSON.stringify({ model: "sn-kimi-k3" }) }
       await wrapped(`${result.baseURL}/chat/completions`, untouched)
-      expect(at(received.calls, 1).init).toBe(untouched)
+      const second = at(received.calls, 1)
+      expect(String(second.init?.body)).toBe(untouched.body)
+      const stamped = new Headers(second.init?.headers)
+      expect(stamped.get("X-RACCOON-Session-ID")).toMatch(/^sess-0-[0-9a-f]{8}$/)
+      expect(stamped.get("X-RACCOON-Turn-ID")).toMatch(/^[0-9a-f-]{36}$/)
+      expect(stamped.get("X-RACCOON-Call-Kind")).toBe("main")
     })
   })
 })

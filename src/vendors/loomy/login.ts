@@ -31,6 +31,8 @@ import type { AuthMethod, PluginClient, SignInResult } from "../../core/types.ts
 import { createSettlement, mainlandPhone, maskPhone, randomId, sleep } from "../../core/util.ts"
 import {
   bindCheckCode,
+  LOOMY_WEB_SESSION_METHOD_LABEL,
+  webSessionOf,
   bindSendMsg,
   bindSkip,
   bindWechat,
@@ -900,6 +902,49 @@ export function loginMethods(deps: LoomyLoginDeps): AuthMethod[] {
         instructions: flow.instructions,
         method: "auto",
         callback: () => flow.done,
+      }
+    },
+  })
+  // 只换网页 Cookie（签到用）：在账号行「重新登录」里选它时宿主会把原账号
+  // auth 通过第二个参数 ctx.account 传进来；结果保留原有字段（含 access），
+  // 宿主按同账号合并写回，不丢网关登录态。新登录也可直接 client.auth.set 合并。
+  methods.push({
+    type: "oauth",
+    label: LOOMY_WEB_SESSION_METHOD_LABEL,
+    prompts: [
+      {
+        type: "password",
+        key: "webSession",
+        message: "网页会话 loomy_web_session（loomy.xunfei.cn 网页登录后从浏览器 Cookie 复制）",
+        required: true,
+        validate: (value: string) =>
+          webSessionOf(value).length > 0 ? undefined : "这不像 loomy_web_session 的值：只填 Cookie 里它的值",
+      },
+    ],
+    async authorize(inputs, ctx) {
+      const webSession = webSessionOf(inputs?.webSession)
+      if (!webSession) {
+        return { type: "failed" as const, error: "这不像 loomy_web_session 的值：只填 Cookie 里它的值" }
+      }
+      const was = ctx?.account
+      const wasAccess = typeof was?.access === "string" && was.access.length > 0 ? was.access : undefined
+      if (wasAccess === undefined || was === undefined) {
+        return {
+          type: "failed" as const,
+          error: `请在已登录的 Loomy 账号「重新登录」入口选择「${LOOMY_WEB_SESSION_METHOD_LABEL}」`,
+        }
+      }
+      return {
+        url: "",
+        instructions: "已取到新的网页会话，确认后即保存到这个账号（不影响现有登录）。",
+        method: "auto" as const,
+        callback: () => ({
+          ...was,
+          type: "success" as const,
+          access: wasAccess,
+          refresh: typeof was.refresh === "string" ? was.refresh : "",
+          webSession,
+        }),
       }
     },
   })

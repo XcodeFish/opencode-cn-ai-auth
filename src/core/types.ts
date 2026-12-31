@@ -57,10 +57,11 @@ export interface StoredAuth {
 }
 
 export interface MethodPrompt {
-  type: "text" | "select"
+  type: "text" | "password" | "select"
   key: string
   message: string
   placeholder?: string
+  required?: boolean
   options?: { label: string; value: string; hint?: string }[]
   when?: { key: string; op: "eq" | "ne"; value: string }
   condition?: (inputs: Record<string, string>) => boolean
@@ -94,11 +95,24 @@ export type SignInResult =
     }
   | { type: "failed"; error?: string }
 
+export interface SignInContext {
+  signal?: AbortSignal
+  account?: StoredAuth
+}
+
 export interface OAuthMethod {
   type: "oauth"
   label: string
   prompts?: MethodPrompt[]
-  authorize: (inputs?: Record<string, string>) => Promise<AuthorizeResult> | AuthorizeResult
+  authorize: (
+    inputs?: Record<string, string>,
+    ctx?: SignInContext,
+  ) => Promise<AuthorizeResult | SignInFailure> | AuthorizeResult | SignInFailure
+}
+
+export interface SignInFailure {
+  type: "failed"
+  error?: string
 }
 
 export interface ApiMethod {

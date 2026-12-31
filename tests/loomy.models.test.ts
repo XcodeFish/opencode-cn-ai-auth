@@ -125,18 +125,16 @@ describe("fallbackModels", () => {
   test("返回副本，改一个不影响常量", () => {
     const list = fallbackModels()
     expect(list.map((spec) => spec.id)).toStrictEqual([
-      "deepseek-v4-flash-0731",
-      "MiniMax-M3",
-      "Kimi-k2.6",
-      "qwen-3.8-max",
-      "GLM-5.3-Flash",
-      "qwen3.8-flash",
-      "spark-x",
-      "mimo-v2.5",
-    ])
+        "spark-x2.6",
+        "deepseek-v4.1-flash-1214",
+        "Hy4-Flash",
+        "GLM-5.3-Flash",
+        "qwen3.8-flash",
+        "auto",
+      ])
     expect(list).not.toBe(LOOMY_FALLBACK_MODELS)
     at(list, 0).name = "改过了"
-    expect(at(LOOMY_FALLBACK_MODELS, 0).name).toBe("DeepSeek V4 Flash 0731")
-    expect(at(fallbackModels(), 0).name).toBe("DeepSeek V4 Flash 0731")
+    expect(at(LOOMY_FALLBACK_MODELS, 0).name).toBe("Spark X2.6")
+    expect(at(fallbackModels(), 0).name).toBe("Spark X2.6")
   })
 })

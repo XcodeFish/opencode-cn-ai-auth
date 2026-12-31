@@ -12,6 +12,12 @@ import {
   bindSendMsg,
   bindSkip,
   bindWechat,
+  chatHeaders,
+  chatIdsFor,
+  deviceIdFor,
+  checkinDailyOnWeb,
+  rewriteOversizeFailure,
+  webSessionOf,
   claimDailyQuota,
   claimOnboardingTasks,
   extractUuid,
@@ -315,7 +321,7 @@ describe("claimDailyQuota", () => {
     expect(headersOf(call)).toStrictEqual({
       Accept: "application/json",
       token: ACCESS,
-      "Content-Type": "application/json",
+      "Content-Type": "application/json; charset=utf-8",
     })
   })
 })
@@ -573,5 +579,58 @@ describe("新手任务", () => {
     const result = await claimOnboardingTasks(fetcher, ACCESS)
     expect(result).toStrictEqual({ ok: false, code: "100002", message: "缺少 token" })
     expect(fetcher.callsMatching("/onboarding/tasks/complete")).toHaveLength(0)
+  })
+})
+
+describe("Loomy 0.9.12 chatHeaders 与设备/会话标识", () => {
+  test("带 charset=utf-8、稳定设备 ID、同会话稳定 chatid 与每请求新 msgid", () => {
+    const a1 = chatHeaders(ACCESS, { userId: "u-1" }, new Headers({ "x-magpie-session": "conv-1" }))
+    const a2 = chatHeaders(ACCESS, { userId: "u-1" }, new Headers({ "x-magpie-session": "conv-1" }))
+    const b = chatHeaders(ACCESS, { userId: "u-2" }, new Headers({ "x-magpie-session": "conv-1" }))
+    expect(a1["Content-Type"]).toBe("application/json; charset=utf-8")
+    expect(a1["X-Loomy-Device-ID"]).toBe(a2["X-Loomy-Device-ID"])
+    expect(a1["X-Loomy-Device-ID"]).not.toBe(b["X-Loomy-Device-ID"])
+    expect(a1["X-Loomy-Device-ID"]).toMatch(/^desktop-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(a1.chatid).toBe(a2.chatid)
+    expect(a1.chatid).not.toBe(b.chatid)
+    expect(a1.msgid).not.toBe(a2.msgid)
+  })
+
+  test("rewriteOversizeFailure 把超限大请求 400 转为 413，普通请求透传", async () => {
+    const big = "x".repeat(3 * 1024 * 1024)
+    const f = rewriteOversizeFailure(async () => new Response(JSON.stringify({ error: { message: "请求有误，请重试；若多次出现请更新应用版本" } }), { status: 400 }))
+    const r1 = await f("https://loomyad.xunfei.cn/api/v1/chat/completions", { method: "POST", body: big })
+    expect(r1.status).toBe(413)
+    expect(r1.headers.get("content-type")).toContain("application/json")
+    expect(r1.headers.get("x-loomy-vendor-status")).toBe("400")
+    const j = await r1.json()
+    expect(j.error.code).toBe(413)
+
+    const small = "x".repeat(100)
+    const r2 = await f("https://loomyad.xunfei.cn/api/v1/chat/completions", { method: "POST", body: small })
+    expect(r2.status).toBe(400)
+  })
+
+  test("webSessionOf 解析整段 Cookie 并过滤非法字符", () => {
+    expect(webSessionOf("a=1; loomy_web_session=abc12345; b=2")).toBe("abc12345")
+    expect(webSessionOf("plain-session-value")).toBe("plain-session-value")
+    expect(webSessionOf("bad value with space")).toBe("")
+    expect(webSessionOf("")).toBe("")
+  })
+
+  test("checkinDailyOnWeb 只有确认当日 claimed 才报 done，401 不抛登录失效", async () => {
+    const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10)
+    const okF = (async () => new Response(JSON.stringify({ success: true, data: { dailyCheckIn: { status: "claimed", businessDate: today, amount: 5000 } } }), { status: 200 })) as unknown as typeof fetch
+    const r1 = await checkinDailyOnWeb(okF, "sess-cookie")
+    expect(r1.outcome).toBe("done")
+    expect(r1.message).toContain("5000")
+
+    const badDay = (async () => new Response(JSON.stringify({ success: true, data: { dailyCheckIn: { status: "claimed", businessDate: "2020-01-01", amount: 5000 } } }), { status: 200 })) as unknown as typeof fetch
+    const r2 = await checkinDailyOnWeb(badDay, "sess-cookie")
+    expect(r2.outcome).toBe("failed")
+
+    const unauth = (async () => new Response("unauthorized", { status: 401 })) as unknown as typeof fetch
+    const r3 = await checkinDailyOnWeb(unauth, "sess-cookie")
+    expect(r3.outcome).toBe("failed")
   })
 })

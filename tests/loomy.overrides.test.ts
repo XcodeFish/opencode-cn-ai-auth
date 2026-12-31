@@ -35,9 +35,10 @@ describe("覆盖表（product.ts）", () => {
     expect(supportsImageOf("deepseek-v4-flash-0731", false)).toBe(false)
   })
 
-  test("兜底表的 spark-x 已是 262144（两条真相源不得分叉）", () => {
-    const sparkX = LOOMY_FALLBACK_MODELS.find((spec) => spec.id === "spark-x")
-    expect(sparkX?.context).toBe(262_144)
+  test("兜底表 spark-x2.6 在列（contextWindowOf 对 spark-x 覆盖仍生效）", () => {
+    const spark = LOOMY_FALLBACK_MODELS.find((spec) => spec.id === "spark-x2.6")
+    expect(spark).toBeDefined()
+    expect(contextWindowOf("spark-x", 1_048_576)).toBe(262_144)
   })
 })
 
@@ -66,9 +67,11 @@ describe("parseModel 的远端路径", () => {
     expect(at([spec] as const, 0)?.context).toBe(1_000_000)
   })
 
-  test("兜底表路径：fallbackModels 的 spark-x 是 262144", () => {
-    const sparkX = fallbackModels().find((spec) => spec.id === "spark-x")
-    expect(sparkX?.context).toBe(262_144)
+  test("兜底表路径：fallbackModels 含 spark-x2.6 且 parseModel 覆盖 spark-x 上下文", () => {
+    const spark = fallbackModels().find((spec) => spec.id === "spark-x2.6")
+    expect(spark).toBeDefined()
+    const parsed = parseModel({ id: "spark-x", name: "spark-x", type: "chat", context_length: 1_048_576, capabilities: { input_modalities: ["text"] } })
+    expect(parsed?.context).toBe(262_144)
   })
 })
 
